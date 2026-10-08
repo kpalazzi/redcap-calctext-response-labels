@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="bootstrap.php"
+         cacheResult="false"
+         colors="true">
+    <testsuites>
+        <testsuite name="CALCTEXT Response Labels">
+            <directory>.</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

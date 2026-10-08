@@ -1,0 +1,31 @@
+{
+    "name": "CALCTEXT Response Labels",
+    "namespace": "HMRI\\CalctextResponseLabels",
+    "description": "Add the <code><b>@RESPONSELABEL</b></code> action tag to a radio, dropdown, yes/no, true/false or checkbox field to automatically create and maintain a hidden companion <code>fieldname_label</code> Text field. Its <code>@CALCTEXT</code> shows the response option label(s) chosen, rather than the codes, ready for piping, reports and exports.",
+    "documentation": "README.md",
+    "authors": [
+        {
+            "name": "Kerrin Palazzi",
+            "email": "kerrin.palazzi@hmri.org.au",
+            "institution": "Hunter Medical Research Institute"
+        }
+    ],
+    "framework-version": 16,
+    "project-settings": [
+        {
+            "key": "label-suffix",
+            "name": "<b>Label field suffix</b><br>The suffix appended to the original field name to create the label field name, e.g. <code>sex</code> becomes <code>sex_label</code>. Must start with an underscore and contain only lowercase letters, numbers, and underscores; anything else uses the default. Changing this after label fields have been created will cause the old fields to be orphaned - they will still exist and you can still use them, however new label fields will be created with the new suffix, and the old ones will not be updated if response options change (recommendation - delete old label fields manually).<br><i>Default: _label</i>",
+            "required": false,
+            "type": "text"
+        }
+    ],
+    "action-tags": [
+        {
+            "tag": "@RESPONSELABEL",
+            "description": "Place in a <b>radio, dropdown, yes/no, true/false or checkbox</b> field to automatically create and maintain a companion <code>fieldname_label</code> Text field on the same instrument, hidden with @HIDDEN. Its <code>@CALCTEXT</code> shows the label of the chosen response option (for checkboxes, the ticked options' labels joined with ', '), and is blank when the field is unanswered. The logic is updated automatically if response options change, and the label field is renamed if the source field is renamed."
+        }
+    ],
+    "compatibility": {
+        "redcap-version-min": "14.6.4"
+    }
+}
