@@ -8,10 +8,15 @@
  * response option label(s) chosen in the source field rather than the codes.
  *
  * REDCap can't pipe a choice label into @CALCTEXT, so the usual workaround is
- * a hand-written nested if() per option. This module writes and maintains
- * that logic, so REDCap's own calc engine does all the evaluation: in real
- * time on forms and surveys, on save, on import and for Data Quality rule H.
- * No JavaScript runs on data entry forms or surveys.
+ * a hand-written if() per option. This module writes and maintains that
+ * logic, so REDCap's own calc engine does all the evaluation: in real time on
+ * forms and surveys, on save, on import and for Data Quality rule H. No
+ * JavaScript runs on data entry forms or surveys.
+ *
+ * The if()s are listed side by side in concat_ws(), not nested inside each
+ * other: REDCap converts a nested chain one level at a time, which on long
+ * lists (e.g. 850 CTCAE terms) used over 1 GB of server memory per page and
+ * could stop part-way, giving a "Calculation errors exist" popup (v1.0.0).
  *
  * On the Online Designer, a MutationObserver detects field saves and
  * triggers updates via AJAX. The page reloads once when a label field is
@@ -51,6 +56,15 @@ class CalctextResponseLabels extends AbstractExternalModule
      */
     const LITERAL_RE = "(?:'(?:[^'\\\\]|\\\\.)*'|\"[^\"]*\")";
     const STRING_RE  = '(?:' . self::LITERAL_RE . '|concat\(' . self::LITERAL_RE . '(?:,' . self::LITERAL_RE . ')*\))';
+
+    /**
+     * Most field references REDCap evaluates in one calc on the server.
+     * Above this, LogicParser::parse() builds no function, so the label is
+     * filled in on forms and surveys (JavaScript) but not on import, the
+     * API, saveData() or Data Quality rule H. The label logic names the
+     * source once per choice, so more choices than this trigger a warning.
+     */
+    const MAX_SERVER_REFERENCES = 900;
 
     /** @var int Current project id */
     protected $pid;
@@ -157,7 +171,12 @@ class CalctextResponseLabels extends AbstractExternalModule
      * A field that already has the label field's name but wasn't made by the
      * module is never changed; it's reported as a conflict instead.
      *
-     * @return array{status: string, created: array, renamed: array, updated: string[], relabelled: string[], conflicts: array}
+     * Label fields v1.0.0 wrote as a nested if() chain are kept as they are
+     * while the source's response options are unchanged, so upgrading
+     * doesn't change every label field (and every production draft) at once.
+     * They're rewritten in the current form when the options change.
+     *
+     * @return array{status: string, created: array, renamed: array, updated: string[], relabelled: string[], conflicts: array, toolong: array}
      */
     public function updateAllFormulas(int $project_id): array
     {
@@ -170,6 +189,7 @@ class CalctextResponseLabels extends AbstractExternalModule
             'updated'    => [],  // logic changed (response options changed)
             'relabelled' => [],  // field label wording changed
             'conflicts'  => [],  // [ ['field' => ..., 'source' => ...], ... ]
+            'toolong'    => [],  // [ ['field' => source, 'form' => ..., 'choices' => n], ... ]
         ];
 
         $table = $this->getMetadataTable($project_id);
@@ -197,6 +217,16 @@ class CalctextResponseLabels extends AbstractExternalModule
             $labelField = $source . $suffix;
             $isCheckbox = ($fields[$source]['element_type'] === 'checkbox');
             $logic      = $this->buildLogic($source, $isCheckbox, $choices);
+
+            // Reported for every run; the Online Designer shows it only on
+            // the source field's own instrument
+            if (count($choices) > self::MAX_SERVER_REFERENCES) {
+                $result['toolong'][] = [
+                    'field'   => $source,
+                    'form'    => $fields[$source]['form_name'],
+                    'choices' => count($choices),
+                ];
+            }
 
             if (!isset($fields[$labelField])) {
                 if (isset($matches[$source])) {
@@ -231,7 +261,8 @@ class CalctextResponseLabels extends AbstractExternalModule
             }
 
             $newMisc = $this->replaceCalctext((string)$existing['misc'], $logic);
-            if ($newMisc !== (string)$existing['misc']) {
+            if ($newMisc !== (string)$existing['misc']
+                && !$this->isCurrentNestedLogic((string)$existing['misc'], $source, $isCheckbox, $choices)) {
                 $this->updateCompanionColumn($table, $labelField, 'misc', $newMisc);
                 $result['updated'][] = $labelField;
                 $changed = true;
@@ -567,21 +598,78 @@ class CalctextResponseLabels extends AbstractExternalModule
 
     /**
      * True if calc logic has exactly the shape buildLogic() writes for
-     * $source, for either a single-choice or a checkbox source.
+     * $source (single choice or checkbox), or the nested shape v1.0.0 wrote
+     * for single-choice fields.
+     *
+     * The logic is checked one if() at a time. v1.0.0 matched it with one
+     * regex over the whole logic, which on long lists (850 choices) ran out
+     * of PCRE's JIT stack and failed, so the module took its own label field
+     * for someone else's and stopped updating it.
      */
     protected function isGeneratedLogic(string $logic, string $source): bool
     {
         $s   = self::STRING_RE;
         $src = preg_quote($source, '/');
 
-        // if([src]='1','A',if([src]='2','B',''))
-        if (preg_match('/^((?:if\(\[' . $src . '\]=' . $s . ',' . $s . ',)+)\'\'(\)+)$/', $logic, $m)) {
-            return substr_count($m[1], 'if([' . $source . ']=') === strlen($m[2]);
+        // concat_ws('',if([src]='1','A',''),if([src]='2','B',''))
+        $prefix = "concat_ws('',";
+        if (strncmp($logic, $prefix, strlen($prefix)) === 0) {
+            $item = 'if\(\[' . $src . '\]=' . $s . ',' . $s . ',\'\'\)';
+            return $this->isItemList(substr($logic, strlen($prefix)), $item);
         }
 
         // concat_ws(', ',if([src(1)]='1','A',''),if([src(2)]='1','B',''))
-        $item = 'if\(\[' . $src . '\([^)\]]*\)\]=\'1\',' . $s . ',\'\'\)';
-        return (bool)preg_match('/^concat_ws\(\', \',' . $item . '(?:,' . $item . ')*\)$/', $logic);
+        $prefix = "concat_ws(', ',";
+        if (strncmp($logic, $prefix, strlen($prefix)) === 0) {
+            $item = 'if\(\[' . $src . '\([^)\]]*\)\]=\'1\',' . $s . ',\'\'\)';
+            return $this->isItemList(substr($logic, strlen($prefix)), $item);
+        }
+
+        // v1.0.0: if([src]='1','A',if([src]='2','B','')) - each if( opening,
+        // then '' and one ) per if
+        $item  = '/\Gif\(\[' . $src . '\]=' . $s . ',' . $s . ',/';
+        $pos   = 0;
+        $count = 0;
+        while (preg_match($item, $logic, $m, 0, $pos) === 1) {
+            $pos += strlen($m[0]);
+            $count++;
+        }
+        return $count > 0 && substr($logic, $pos) === "''" . str_repeat(')', $count);
+    }
+
+    /**
+     * True if $rest is one or more $item patterns separated by commas,
+     * followed by the closing ) of concat_ws() and nothing else.
+     */
+    protected function isItemList(string $rest, string $item): bool
+    {
+        $pattern = '/\G' . $item . '/';
+        $len     = strlen($rest);
+        $pos     = 0;
+
+        while (true) {
+            if (preg_match($pattern, $rest, $m, 0, $pos) !== 1) return false;
+            $pos += strlen($m[0]);
+            if ($pos < $len && $rest[$pos] === ',') {
+                $pos++;
+                continue;
+            }
+            return $pos === $len - 1 && $rest[$pos] === ')';
+        }
+    }
+
+    /**
+     * True if an annotation's @CALCTEXT holds exactly the nested logic
+     * v1.0.0 wrote for this single-choice source and its current options.
+     * Such fields are left as they are (see updateAllFormulas()).
+     *
+     * @param array<int, array{0:string,1:string}> $choices
+     */
+    protected function isCurrentNestedLogic(string $misc, string $source, bool $isCheckbox, array $choices): bool
+    {
+        if ($isCheckbox) return false;
+        $block = $this->findCalctext($misc);
+        return $block !== null && $block['logic'] === $this->buildNestedLogic($source, $choices);
     }
 
     /**
@@ -602,7 +690,9 @@ class CalctextResponseLabels extends AbstractExternalModule
 
             $block = $this->findCalctext((string)$row['misc']);
             if ($block === null) continue;
-            if (!preg_match('/^(?:concat_ws\(\', \',)?if\(\[([a-z0-9_]+)[\]\(]/', $block['logic'], $m)) continue;
+            // concat_ws('', (single choice), concat_ws(', ', (checkbox) or
+            // a v1.0.0 nested if(
+            if (!preg_match('/^(?:concat_ws\(\'(?:, )?\',)?if\(\[([a-z0-9_]+)[\]\(]/', $block['logic'], $m)) continue;
             $source = $m[1];
 
             // Must be named after its source and its source must be gone
@@ -698,8 +788,10 @@ class CalctextResponseLabels extends AbstractExternalModule
      * Builds the @CALCTEXT logic that shows the chosen response label(s).
      *
      * Single choice (radio, dropdown, yes/no, true/false), for sex with
-     * 1, Female | 2, Male:
-     *   if([sex]='1','Female',if([sex]='2','Male',''))
+     * 1, Female | 2, Male: one if() per option, side by side. Only the
+     * chosen option's if() gives a label; the others give '' and are
+     * skipped:
+     *   concat_ws('',if([sex]='1','Female',''),if([sex]='2','Male',''))
      *
      * Checkbox: the ticked options' labels in choice order, joined with
      * ', ' (concat_ws skips the blank ones), for colours with
@@ -721,6 +813,23 @@ class CalctextResponseLabels extends AbstractExternalModule
             return "concat_ws(', '," . implode(',', $items) . ')';
         }
 
+        $items = array_map(
+            fn($c) => "if([{$source}]=" . $this->quote($c[0]) . ',' . $this->quote($c[1]) . ",'')",
+            $choices
+        );
+        return "concat_ws(''," . implode(',', $items) . ')';
+    }
+
+    /**
+     * The nested logic v1.0.0 wrote for a single-choice source, e.g.
+     *   if([sex]='1','Female',if([sex]='2','Male',''))
+     * No longer written; only used to recognise v1.0.0 label fields whose
+     * response options haven't changed since.
+     *
+     * @param array<int, array{0:string,1:string}> $choices
+     */
+    protected function buildNestedLogic(string $source, array $choices): string
+    {
         $logic = "''";
         foreach (array_reverse($choices) as [$code, $label]) {
             $logic = "if([{$source}]=" . $this->quote($code) . ',' . $this->quote($label) . ",{$logic})";

@@ -31,7 +31,8 @@
 
     /**
      * Calls the module AJAX endpoint and displays banners for anything
-     * that was created, renamed, updated or relabelled, or couldn't be made.
+     * that was created, renamed, updated or relabelled, or couldn't be made,
+     * and for source fields with too many options for server-side calcs.
      *
      * Only one request runs at a time: two overlapping requests could both
      * see a label field as missing and create it twice. A change that
@@ -120,6 +121,19 @@
                 'Label field label(s) updated: '
                 + r.relabelled.map(code).join(', ') + '.');
         }
+        // Only fields on the instrument that's open: the warning concerns
+        // that field, and every instrument page reports the whole project
+        var form    = new URLSearchParams(window.location.search).get('page');
+        var toolong = (r.toolong || []).filter(function (t) { return t.form === form; });
+        if (toolong.length) {
+            showBanner('toolong', 'warning',
+                toolong.map(function (t) {
+                    return code(t.field) + ' has ' + t.choices + ' response options.';
+                }).join(' ')
+                + ' REDCap only fills in a label field with more than 900 options on'
+                + ' forms and surveys, not on data import, the API or Data Quality'
+                + ' rule H, so records added those ways keep a blank or old label.');
+        }
         if (r.conflicts && r.conflicts.length) {
             showBanner('conflicts', 'warning',
                 r.conflicts.map(function (c) {
@@ -138,7 +152,11 @@
      * Bootstrap versions across REDCap releases.
      */
     function showBanner(kind, type, message) {
-        $('.calctext-labels-banner[data-kind="' + kind + '"]').remove();
+        // The >900 options warning comes back on every run: leave it alone
+        // if it's already showing the same text
+        var existing = $('.calctext-labels-banner[data-kind="' + kind + '"]');
+        if (existing.length === 1 && existing.data('message') === message) return;
+        existing.remove();
 
         var banner = $(
             '<div class="alert alert-' + type + ' calctext-labels-banner" '
@@ -150,7 +168,7 @@
             + '&times;</button>'
             + '<b>CALCTEXT Response Labels:</b> ' + message
             + '</div>'
-        );
+        ).data('message', message);
         // Above the instrument's field table; fall back to the top of the
         // page content if REDCap's markup ever changes
         var table = $('#questiontable, table.form_border, #design_forms_table').first();
@@ -161,6 +179,12 @@
         } else {
             $('body').prepend(banner);
         }
+    }
+
+    /** True for a banner element, or anything inside one. */
+    function isOwnBanner(node) {
+        var el = (node.nodeType === 1) ? node : node.parentElement;
+        return !!(el && $(el).closest('.calctext-labels-banner').length);
     }
 
     function code(field) {
@@ -254,11 +278,15 @@
 
         var observer = new MutationObserver(function (mutations) {
             // Only react to node additions or removals (field row changes),
-            // not attribute tweaks (hover states, etc.)
+            // not attribute tweaks (hover states, etc.). The module's own
+            // banners sit inside the watched area, so adding or closing one
+            // is ignored; otherwise a banner shown on every run (the >900
+            // options warning) would start the next run, endlessly.
             var hasStructuralChange = mutations.some(function (m) {
-                return m.type === 'childList' && (
-                    m.addedNodes.length > 0 || m.removedNodes.length > 0
-                );
+                if (m.type !== 'childList') return false;
+                var nodes = Array.prototype.slice.call(m.addedNodes)
+                    .concat(Array.prototype.slice.call(m.removedNodes));
+                return nodes.some(function (n) { return !isOwnBanner(n); });
             });
 
             if (!hasStructuralChange) return;

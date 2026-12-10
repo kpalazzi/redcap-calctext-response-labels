@@ -11,7 +11,7 @@ A REDCap module that adds a `@RESPONSELABEL` action tag for radio, dropdown, yes
 - Go to **Control Center > External Modules**, enable CALCTEXT Response Labels.
 
 ## Manual Installation
-- Clone this repo into `<redcap-root>/modules/calctext_response_labels_v1.0.0`.
+- Clone this repo into `<redcap-root>/modules/calctext_response_labels_v1.0.1`.
 - Go to **Control Center > External Modules**, enable CALCTEXT Response Labels.
 
 ## Usage
@@ -25,8 +25,10 @@ In the Online Designer, open a radio, dropdown, yes/no, true/false or checkbox f
 The module automatically creates a companion Text field named `fieldname_label` (or `fieldname` + your configured suffix) immediately after it, hidden with `@HIDDEN`. For example, a radio field `sex` with choices `0, Male | 1, Female | 2, Indeterminate/Intersex/Unspecified | 99, Another term` produces `sex_label` with the annotation:
 
 ```
-@HIDDEN @CALCTEXT(if([sex]='0','Male',if([sex]='1','Female',if([sex]='2','Indeterminate/Intersex/Unspecified',if([sex]='99','Another term','')))))
+@HIDDEN @CALCTEXT(concat_ws('',if([sex]='0','Male',''),if([sex]='1','Female',''),if([sex]='2','Indeterminate/Intersex/Unspecified',''),if([sex]='99','Another term','')))
 ```
+
+Each option has its own `if()`, listed side by side rather than nested, so the logic works for long lists (e.g. several hundred CTCAE terms). Only the chosen option gives a label.
 
 For a checkbox field, the labels of the ticked options are joined with `, ` in choice order, e.g. `Red, Blue`:
 
@@ -78,6 +80,8 @@ The module can be configured at the project level via **External Modules > CALCT
 - The label field copies the original field's **Identifier** setting, so it's removed from de-identified exports whenever the original is.
 - Other action tags you add to the label field (or removing `@HIDDEN` to show it) are kept when the logic is updated, but wouldn't remain if the companion variable is deleted and re-autogenerates.
 - In a production project, the module only makes changes in Draft Mode, like any other data dictionary change.
+- Label fields made by version 1.0.0 use a nested `if()`. They're left as they are until the original field's response options change, then rewritten in the current form (with a blue banner). A nested `if()` with several hundred options can give a "Calculation errors exist" message on data entry forms; to rewrite one straight away, make any change to its response options.
+- A field with more than 900 response options gets a yellow banner on its instrument: REDCap only fills in its label field on forms and surveys, not on data import, the API or Data Quality rule H (REDCap doesn't run a calculation naming more than 900 fields on the server).
 
 ## Notes
 
